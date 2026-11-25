@@ -137,6 +137,52 @@ independently through each term's `buy_price` and `sell_price` parameters; finit
 negative prices remain supported. Selecting devices does not narrow `node_cost`.
 Select explicit buses for node cost and devices for device cost.
 
+### Optional tariffs per meter
+
+Set the reward parameters `node_cost.price_source` to `"node"` and/or
+`device_cost.price_source` to `"device"` to settle each meter at its own tariff.
+A device can also explicitly use its bus tariff with `"node"`.
+Both terms default to `"feeder"`. Each meter needs a buy price when it imports
+and a sell price when it exports. Missing required prices raise an error with
+the meter and timestamp. Zero and negative prices are valid.
+
+To load a tariff schedule, add `"local_prices": "local_prices.csv"` under
+`files` in the case configuration. Use one row per meter and demand interval.
+Device kinds are `bess`, `pv` and `evse`. Use the electrical bus ID for `node`.
+
+```csv
+timestamp,kind,id,buy_price_per_kwh,sell_price_per_kwh,published_at
+2026-01-01T18:00:00Z,node,bus_004,0.30,0.08,2026-01-01T00:00:00Z
+2026-01-01T18:00:00Z,bess,b1,0.22,0.15,2026-01-01T17:00:00Z
+```
+
+The optional `published_at` column controls when a row first becomes visible.
+Omit it from a local CSV only for a schedule known in advance. Historical
+feeder prices are visible at delivery by default. To expose future feeder
+prices, add `published_at` to the feeder CSV or set
+`grid.prices_known_in_advance` to `true` for a preannounced schedule.
+Naive timestamps are interpreted as UTC.
+
+```python
+# After reset, before the controller decides and before step.
+env.set_local_prices("bess", "b1", sell_price=0.18)
+view = env.observe_controller("bus_004", {"bess": ["b1"]}, price_observation={
+    "current": ["feeder", "node", "device"], "future": ["node"],
+    "horizon_hours": 24, "resolution_minutes": 60,
+})
+battery_sale = view["prices"]["device"]["bess"]["b1"]["current"]["sell_price_per_kwh"]
+next_hour = view["prices"]["node"]["future"][0]
+```
+
+A supervisor price overrides the CSV for that meter, side and interval.
+Other CSV values still apply. Reset and a successful step expire the override.
+Explicit reward-term prices have highest priority and affect only that reward.
+The optional observation shows meter tariffs in currency/kWh.
+Future entries sample at +1, +2, ..., +24 hours by default, measured from the
+decision timestamp. Each unpublished or unavailable side is returned as
+`None`, including beyond the dataset end. The global observation and the
+teacher objective continue to use the external feeder tariff.
+
 ```python
 CONTROLLERS = {
     "feeder": {"weights": {"feeder_cost": 1.0}},

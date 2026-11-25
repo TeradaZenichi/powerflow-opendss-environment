@@ -6,6 +6,7 @@ from pathlib import Path
 from .elements import BESS, BESSConfig, Grid, Load, PV, PVConfig, Results
 from .evse import EVSE, EVSEConfig, load_ev_sessions, utc_timestamp
 from .network import Network
+from .tariffs import load_local_prices, publication_steps
 
 
 _PHASE_DEMAND = re.compile(r"^P(.+)_([abcABC123])$")
@@ -138,6 +139,8 @@ def load_data(path):
 
     timestamps = demand["timestamp"]
     _require_timestamps(price_frame["timestamp"], timestamps, "price.csv")
+    timeline = pd.DatetimeIndex(pd.to_datetime(timestamps, utc=True))
+    feeder_release = np.zeros(len(timeline), dtype=int) if cfg.get("grid", {}).get("prices_known_in_advance") else None
     for label, profile_index in profile_timestamps:
         _require_timestamps(profile_index, timestamps, label)
 
@@ -173,6 +176,8 @@ def load_data(path):
         "demand": demand,
         "prices": prices,
         "sell_prices": sell_prices,
+        "feeder_publication_steps": publication_steps(price_frame, timeline, feeder_release),
+        "local_prices": load_local_prices(path / files["local_prices"], timeline) if "local_prices" in files else {},
         "voltage_limits": cfg.get("voltage_limits", {}),
         "grid_limits": cfg.get("grid", {}),
         "feed_in_tariff_ratio": float(
@@ -249,6 +254,7 @@ def episode_data(data, episode_idx, episode_steps, *, start_step=None):
 
     return {
         "dt": data["dt"],
+        "episode_start": episode_start,
         "timestamps": data["timestamps"].iloc[window].reset_index(drop=True),
         "steps": episode_steps,
         "phases": data["phases"],

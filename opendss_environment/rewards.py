@@ -5,6 +5,7 @@ import cmath
 import math
 
 from .evse import utc_timestamp
+from .tariffs import BUY, SELL, meter_prices
 
 
 TERMS = {
@@ -180,7 +181,7 @@ class Reward:
         """Actual settlement at the external grid connection, in case currency."""
         return float(env.current_cost)
 
-    def node_cost(self, env, buy_price=None, sell_price=None):
+    def node_cost(self, env, buy_price=None, sell_price=None, price_source="feeder"):
         """Settle each selected node separately, including all its loads/devices."""
         if self.scope is None and self.bus is None:
             raise ValueError("Select buses for node cost")
@@ -191,9 +192,13 @@ class Reward:
         if source in powers:
             # Remove the external source contribution from the local node balance.
             powers[source] -= env.current_grid_kw
-        return sum(self._settlement(env, power, buy_price, sell_price) for power in powers.values())
+        if price_source not in {"feeder", "node"}:
+            raise ValueError("node_cost price_source must be feeder or node")
+        return sum(self._settlement(env, power, buy_price, sell_price, (price_source, bus))
+                   for bus, power in powers.items())
 
-    def device_cost(self, env, buy_price=None, sell_price=None, throughput_price=0.0, service_payment=0.0):
+    def device_cost(self, env, buy_price=None, sell_price=None, throughput_price=0.0, service_payment=0.0,
+                    price_source="feeder"):
         """Sum individual AC settlements plus storage wear proxy minus service payment."""
         devices = self._devices(env)
         if not devices:
@@ -201,19 +206,32 @@ class Reward:
         wear = _number(throughput_price, "throughput_price", 0.0)
         payment = _number(service_payment, "service_payment", 0.0)
         cost = 0.0
+        if price_source not in {"feeder", "node", "device"}:
+            raise ValueError("device_cost price_source must be feeder, node or device")
         for kind, device in devices:
             measured = env.current_device_measurements[kind][device.id]
             power = -measured["generation_total_kw"] if kind == "pv" else measured["p_net_total_kw"]
-            cost += self._settlement(env, power, buy_price, sell_price)
+            meter = (kind, device.id) if price_source == "device" else (price_source, device.bus)
+            cost += self._settlement(env, power, buy_price, sell_price, meter)
         if wear:
             cost -= wear * self.minimize_throughput(env)
         return cost - payment
 
     @staticmethod
-    def _settlement(env, power, buy_price, sell_price):
-        buy = _number(env.grid.prices[env.idx] if buy_price is None else buy_price, "buy_price")
-        sell = _number(env.grid.sell_prices[env.idx] if sell_price is None else sell_price, "sell_price")
-        return (buy * max(power, 0.0) - sell * max(-power, 0.0)) * env.dt
+    def _settlement(env, power, buy_price, sell_price, meter):
+        if meter[0] == "feeder":
+            rates = {BUY: env.grid.prices[env.idx], SELL: env.grid.sell_prices[env.idx]}
+        else:
+            rates = meter_prices(env, meter)
+        for key, override in ((BUY, buy_price), (SELL, sell_price)):
+            if override is not None:
+                rates[key] = _number(override, key)
+        if power == 0:
+            return 0.0
+        key = BUY if power > 0 else SELL
+        if key not in rates:
+            raise ValueError(f"Missing {key} for {meter} at {env.timestamps.iloc[env.idx]}")
+        return float(rates[key]) * power * env.dt
 
     def minimize_feeder_cost(self, env):
         return -self.feeder_cost(env)

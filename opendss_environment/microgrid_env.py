@@ -17,6 +17,7 @@ from opendss_environment.states import (
 from opendss_environment.rewards import Reward
 from opendss_environment.diagnostics import electrical_diagnostics
 from opendss_environment.step_state import StepCheckpoint
+from opendss_environment.tariffs import price_observation as build_price_observation, price_pair
 from opendss_environment.simulation import (
     _simulation_setup,
     _update_snapshot_powers,
@@ -81,6 +82,12 @@ class MicrogridEnv(gym.Env):
 
         self.load_episode_data(self.start_episode)
         _simulation_setup(self)
+        self.tariff_meters = {("node", bus) for bus in self.dss.circuit.buses_names}
+        self.tariff_meters.update((kind, device.id) for kind in ("bess", "pv", "evse")
+                                  for device in getattr(self, f"{kind}_list"))
+        unknown = self.data.get("local_prices", {}).keys() - self.tariff_meters
+        if unknown:
+            raise ValueError(f"Unknown local tariff meters: {sorted(unknown)}")
 
     def load_episode_data(self, episode_idx, *, start_step=None, episode_steps=None):
         steps = self.episode_steps if episode_steps is None else episode_steps
@@ -88,7 +95,7 @@ class MicrogridEnv(gym.Env):
         self.episode_steps = steps
 
         for name in (
-            "dt", "steps", "timestamps", "grid", "bess_list", "pv_list",
+            "dt", "steps", "episode_start", "timestamps", "grid", "bess_list", "pv_list",
             "evse_list", "load_list", "results",
         ):
             setattr(self, name, episode[name])
@@ -113,6 +120,7 @@ class MicrogridEnv(gym.Env):
         self.current_cost = 0.0
         self.episode_reward = 0.0
         self.reward_objectives = {}
+        self.local_price_overrides = {}
         groups = {"bess": {}, "pv": {}}
         if getattr(self, "evse_list", []):
             groups["evse"] = {}
@@ -196,6 +204,7 @@ class MicrogridEnv(gym.Env):
         rewards["global"] = reward
         self.episode_reward += reward
         self.idx += 1
+        self.local_price_overrides = {}
 
         terminated = self.idx >= self.steps
 
@@ -237,7 +246,7 @@ class MicrogridEnv(gym.Env):
         return state, reward, terminated, False, info
 
     def _commit_step(self, pending):
-        for name in ("idx", "current_cost", "episode_reward", "current_grid_kw", "current_grid_kvar",
+        for name in ("idx", "local_price_overrides", "current_cost", "episode_reward", "current_grid_kw", "current_grid_kvar",
                      "current_bus_snapshot", "current_bus_voltages_pu", "current_bus_angles_deg", "current_voltages_pu",
                      "current_device_measurements", "current_branch_measurements", "previous_device_measurements",
                      "pre_action_branch_measurements"):
@@ -255,14 +264,29 @@ class MicrogridEnv(gym.Env):
         return build_local_observation(self, kind, device_id, observation, include)
 
     def observe_controller(
-        self, bus, observed_components, *, extra_features=(), observation=None,
+        self, bus, observed_components, *, extra_features=(), observation=None, price_observation=None,
     ):
         """Return one nodal view with an explicit component allowlist."""
         if self._needs_reset:
             raise RuntimeError("Call reset() before observing, including after an execution failure")
-        return build_controller_observation(
+        view = build_controller_observation(
             self, bus, observed_components, observation, extra_features,
         )
+        if price_observation:
+            if self.idx >= self.steps or view["timestamp"] != self.timestamps.iloc[self.idx].isoformat():
+                raise ValueError("Tariffs require the current pre-action observation")
+            view["prices"] = build_price_observation(self, bus, view["controller"]["observed_components"], price_observation)
+        return view
+
+    def set_local_prices(self, kind, meter_id, *, buy_price=None, sell_price=None):
+        """Publish one or both prices for the current interval, before dispatch."""
+        if self._needs_reset or self.idx >= self.steps:
+            raise RuntimeError("A local tariff requires an active episode")
+        meter = (kind, meter_id)
+        if meter not in self.tariff_meters:
+            raise ValueError(f"Unknown local tariff meter: {meter}")
+        prices = price_pair(buy_price, sell_price)
+        self.local_price_overrides.setdefault(meter, {}).update(prices)
 
     def get_episode_results(self):
         results = {
