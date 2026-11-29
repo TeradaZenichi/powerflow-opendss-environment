@@ -35,6 +35,7 @@ class EnvironmentConfig:
     start_episode: int = 0
     reward_function: object = Reward.minimize_cost
     start_step: int = 0
+    observe_evse: bool = True
 
     def __post_init__(self):
         if self.episode_steps is not None and (
@@ -112,7 +113,9 @@ class MicrogridEnv(gym.Env):
         return ControllerActions(selected, self.data["base_kva"], phases=self.data["phases"], seed=seed)
 
     def compose_actions(self, *commands, observation=None):
-        """Compose commands using the current observation if supplied."""
+        """Complete device commands using an optional current observation."""
+        if observation is not None and (self._needs_reset or self.idx >= self.steps):
+            raise RuntimeError("Action composition requires an active episode")
         return compose_actions(self, commands, observation=observation)
 
     def _clear_episode_state(self):
@@ -161,7 +164,7 @@ class MicrogridEnv(gym.Env):
         return state, {"observation": deepcopy(observation), "start_step": start, "episode_steps": self.steps}
 
     def step(self, action=None, *, full_info=True):
-        """Advance one interval; full_info=False returns only rewards in info."""
+        """Advance one interval. With full_info=False, info contains only rewards."""
         if self._needs_reset:
             raise RuntimeError("Call reset() before stepping, including after an execution failure")
         if self.idx >= self.steps:
@@ -209,31 +212,33 @@ class MicrogridEnv(gym.Env):
         terminated = self.idx >= self.steps
 
         self.previous_device_measurements = self.current_device_measurements
-        info = {
-            "units": "pu",
-            "base": self.normalizer.as_dict()["base"],
-            "network": self.network.as_dict(),
-            "timestamp": self.timestamps.iloc[self.idx - 1],
-            "interval_end": (self.timestamps.iloc[self.idx - 1] + timedelta(hours=self.dt)).isoformat(),
-            "cost": cost,
-            "costs": rewards["costs"],
-            "reward": reward,
-            "rewards": rewards,
-            "grid_kw": grid_kw,
-            "grid_kvar": grid_kvar,
-            "grid_import_kw": max(-grid_kw, 0.0),
-            "grid_export_kw": max(grid_kw, 0.0),
-            "bus_voltages_pu": self.current_bus_voltages_pu,
-            "bus_voltages_v": self.current_bus_snapshot.volts,
-            "bus_angles_deg": self.current_bus_angles_deg,
-            "branch_measurements": self.current_branch_measurements,
-            "diagnostics": diagnostics,
-            "requested_action": prepared.requested,
-            "executed_action": applied_action,
-            "device_measurements": self.current_device_measurements,
-            "observation": observation,  # Compatibility key for the pre-action observation.
-            "observation_before": deepcopy(observation),
-        } if full_info else {"rewards": rewards}
+        info = {"rewards": rewards}
+        if full_info:
+            info = {
+                "units": "pu",
+                "base": self.normalizer.as_dict()["base"],
+                "network": self.network.as_dict(),
+                "timestamp": self.timestamps.iloc[self.idx - 1],
+                "interval_end": (self.timestamps.iloc[self.idx - 1] + timedelta(hours=self.dt)).isoformat(),
+                "cost": cost,
+                "costs": rewards["costs"],
+                "reward": reward,
+                "rewards": rewards,
+                "grid_kw": grid_kw,
+                "grid_kvar": grid_kvar,
+                "grid_import_kw": max(-grid_kw, 0.0),
+                "grid_export_kw": max(grid_kw, 0.0),
+                "bus_voltages_pu": self.current_bus_voltages_pu,
+                "bus_voltages_v": self.current_bus_snapshot.volts,
+                "bus_angles_deg": self.current_bus_angles_deg,
+                "branch_measurements": self.current_branch_measurements,
+                "diagnostics": diagnostics,
+                "requested_action": prepared.requested,
+                "executed_action": applied_action,
+                "device_measurements": self.current_device_measurements,
+                "observation": observation,  # Compatibility key for the pre-action observation.
+                "observation_before": deepcopy(observation),
+            }
 
         if terminated:
             state = None
