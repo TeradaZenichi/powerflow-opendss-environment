@@ -76,10 +76,11 @@ def load_data(path):
     # circuit and line data
     topology = path / cfg["network"]["master"]
     load_bus_map = cfg["network"].get("load_bus_map", {})
+    # Each demand bus maps to one bus, or to {bus: share} to split its demand over several buses.
     if not isinstance(load_bus_map, dict) or any(
-            not isinstance(bus, str) or not bus or not isinstance(target, str) or not target
+            not isinstance(bus, str) or not bus or not (isinstance(target, str) and target or isinstance(target, dict) and target)
             for bus, target in load_bus_map.items()):
-        raise ValueError("network.load_bus_map must map bus names to bus names")
+        raise ValueError("network.load_bus_map must map bus names to a bus name or to {bus: share}")
 
     representation = cfg["network"].get("representation")
     if representation is None:
@@ -230,15 +231,17 @@ def episode_data(data, episode_idx, episode_steps, *, start_step=None):
             q_col = f"Q{bus}"
         if q_col not in data["demand"]:
             raise ValueError(f"demand.csv is missing reactive column {q_col!r}")
-        load_list.append(
-            Load(
-                id=f"Load_{bus}" + (f"_{phase.lower()}" if phase else ""),
-                bus=data.get("load_bus_map", {}).get(bus, bus),
-                array_kw=data["demand"][col].to_numpy()[window],
-                array_kvar=data["demand"][q_col].to_numpy()[window],
-                phase_node=phase_node,
+        target = data.get("load_bus_map", {}).get(bus, bus)
+        for node, share in (target.items() if isinstance(target, dict) else ((target, 1.0),)):
+            load_list.append(
+                Load(
+                    id=f"Load_{bus}" + (f"_{node}" if isinstance(target, dict) else "") + (f"_{phase.lower()}" if phase else ""),
+                    bus=node,
+                    array_kw=data["demand"][col].to_numpy()[window] * share,
+                    array_kvar=data["demand"][q_col].to_numpy()[window] * share,
+                    phase_node=phase_node,
+                )
             )
-        )
 
     episode_start_time = utc_timestamp(data["timestamps"].iloc[episode_start])
     episode_end_time = episode_start_time + pd.Timedelta(hours=data["dt"] * episode_steps)
