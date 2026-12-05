@@ -181,8 +181,8 @@ class Reward:
         """Actual settlement at the external grid connection, in case currency."""
         return float(env.current_cost)
 
-    def node_cost(self, env, buy_price=None, sell_price=None, price_source="feeder"):
-        """Settle each selected node separately, including all its loads/devices."""
+    def node_cost(self, env, buy_price=None, sell_price=None, price_source="feeder", aggregate=False):
+        """Settle each selected node separately (or all as one meter), including all its loads/devices."""
         if self.scope is None and self.bus is None:
             raise ValueError("Select buses for node cost")
         powers = dict.fromkeys(self._buses(env), 0.0)
@@ -194,6 +194,8 @@ class Reward:
             powers[source] -= env.current_grid_kw
         if price_source not in {"feeder", "node"}:
             raise ValueError("node_cost price_source must be feeder or node")
+        if aggregate:  # one meter for all selected buses
+            powers = {next(iter(powers)): sum(powers.values())}
         return sum(self._settlement(env, power, buy_price, sell_price, (price_source, bus))
                    for bus, power in powers.items())
 
