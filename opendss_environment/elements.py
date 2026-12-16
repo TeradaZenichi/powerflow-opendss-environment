@@ -67,6 +67,7 @@ class BESSConfig:
     connection: str = "wye"
     dispatch_mode: str = "aggregate"
     soc_terminal_frac: float | None = None
+    inverter_efficiency: float = 1.0  # per conversion, for power moved between phases through the DC link
 
 
 class Load:
@@ -179,6 +180,7 @@ class BESS:
         self.phases = tuple(config.phases)
         self.connection, self.dispatch_mode = config.connection, config.dispatch_mode
         self.soc_terminal_frac = config.soc_terminal_frac
+        self.transfer_loss = 2 * (1 - config.inverter_efficiency)
         self.soc = config.soc_init_frac
         self.array_soc = []
         self.array_kw = []
@@ -231,43 +233,36 @@ class BESS:
             p = {phase: value * scale if value < 0.0 else value for phase, value in p.items()}
             discharge = self.p_discharge_max_kw
 
-        inverter_loss_kw = sum(
-            self.q_loss_rated_kw / count
-            * (q[phase] / phase_rating) ** 2
-            for phase in phases
-        ) if self.q_loss_rated_kw > 0.0 else 0.0
-        energy_above_min_kw = (self.soc - self.soc_min_frac) * self.e_cap_kwh / dt
-        available_loss_kw = max(energy_above_min_kw + self.eta_charge * charge, 0.0)
-        if inverter_loss_kw > available_loss_kw:
-            scale = math.sqrt(available_loss_kw / inverter_loss_kw)
-            q = {phase: value * scale for phase, value in q.items()}
-            inverter_loss_kw = available_loss_kw
-        available_discharge_kw = max(
-            (
-                energy_above_min_kw + self.eta_charge * charge
-                - inverter_loss_kw
-            ) * self.eta_discharge,
-            0.0,
-        )
-        if discharge > available_discharge_kw and discharge > 0.0:
-            scale = available_discharge_kw / discharge
-            p = {phase: value * scale if value < 0.0 else value for phase, value in p.items()}
-            discharge = available_discharge_kw
-        max_charge_kw = max(
-            (
-                (self.soc_max_frac - self.soc) * self.e_cap_kwh / dt
-                + discharge / self.eta_discharge + inverter_loss_kw
-            ) / self.eta_charge,
-            0.0,
-        )
-        if charge > max_charge_kw and charge > 0.0:
-            scale = max_charge_kw / charge
-            p = {phase: value * scale if value > 0.0 else value for phase, value in p.items()}
-            charge = max_charge_kw
+        # The cells see only the net power; the power moved between phases pays two conversions. The losses are
+        # paid from the energy above the minimum SoC plus the net charge; if short, the transfer and Q shrink
+        # (Q loss is quadratic) while the net power is kept.
+        def q_loss(values):
+            return sum(self.q_loss_rated_kw / count * (value / phase_rating) ** 2 for value in values.values())
 
-        energy_change_kw = self.eta_charge * charge - discharge / self.eta_discharge - inverter_loss_kw
+        net, transfer = charge - discharge, min(charge, discharge)
+        energy_above_min_kw = (self.soc - self.soc_min_frac) * self.e_cap_kwh / dt
+        available_loss_kw = max(energy_above_min_kw + self.eta_charge * max(net, 0.0), 0.0)
+        inverter_loss_kw = q_loss(q) + self.transfer_loss * transfer
+        if inverter_loss_kw > available_loss_kw:
+            ratio = available_loss_kw / inverter_loss_kw
+            q = {phase: value * math.sqrt(ratio) for phase, value in q.items()}
+            transfer *= ratio
+        inverter_loss_kw = q_loss(q) + self.transfer_loss * transfer
+        # Energy limits apply to the net part only.
+        net_discharge = min(max(-net, 0.0), max((energy_above_min_kw - inverter_loss_kw) * self.eta_discharge, 0.0))
+        net_charge = min(max(net, 0.0), max(((self.soc_max_frac - self.soc) * self.e_cap_kwh / dt + inverter_loss_kw)
+                                            / self.eta_charge, 0.0))
+        charge_scale = (transfer + net_charge) / charge if charge > 0.0 else 0.0
+        discharge_scale = (transfer + net_discharge) / discharge if discharge > 0.0 else 0.0
+        p = {phase: value * (charge_scale if value > 0.0 else discharge_scale) for phase, value in p.items()}
+        charge = sum(max(value, 0.0) for value in p.values())
+        discharge = sum(max(-value, 0.0) for value in p.values())
+        inverter_loss_kw = q_loss(q) + self.transfer_loss * min(charge, discharge)
+
+        energy_change_kw = (self.eta_charge * max(charge - discharge, 0.0)
+                            - max(discharge - charge, 0.0) / self.eta_discharge - inverter_loss_kw)
         self.soc += energy_change_kw * dt / self.e_cap_kwh
-        self.soc = min(self.soc_max_frac, max(self.soc_min_frac, self.soc))
+        self.soc = min(self.soc_max_frac, max(self.soc_min_frac, self.soc))  # rounding only
         self.array_kw.append(sum(p.values()))
         self.array_kvar.append(sum(q.values()))
         self.array_soc.append(self.soc)
@@ -276,8 +271,8 @@ class BESS:
         return p, q
 
     def _record_phases(self, active, reactive):
-        self.array_charge_kw.append(sum(max(value, 0.0) for value in active.values()))
-        self.array_discharge_kw.append(sum(max(-value, 0.0) for value in active.values()))
+        self.array_charge_kw.append(max(sum(active.values()), 0.0))  # net cell power (DC link transfers)
+        self.array_discharge_kw.append(max(-sum(active.values()), 0.0))
         for phase in active:
             self.array_phase_kw.setdefault(phase, []).append(active[phase])
             self.array_phase_kvar.setdefault(phase, []).append(reactive[phase])

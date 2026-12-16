@@ -51,7 +51,7 @@ class ProfilesReportsTest(unittest.TestCase):
                 if not np.array_equal(device.profile, expected):
                     raise ValueError("PV profile was overwritten by another device")
 
-    def test_reports_sum_phases_and_preserve_opposite_battery_powers(self):
+    def test_reports_sum_phases_and_net_opposite_battery_powers(self):
         env = MicrogridEnv(EnvironmentConfig(FIXTURE / "config_per_phase.json"))
         env.reset(seed=42)
         action = Action(bess={"b1": PhaseAction({"a": 0.03, "b": -0.03, "c": 0.0})},
@@ -68,14 +68,14 @@ class ProfilesReportsTest(unittest.TestCase):
                 raise ValueError("Bus load must sum all three phases")
             if not np.allclose(buses["load_a_p_load_kw"], 2.0):
                 raise ValueError("Phase loads must remain available")
-            if not np.allclose(devices["bess_b1_p_charge_kw"], 3.0) or not np.allclose(devices["bess_b1_p_discharge_kw"], 3.0):
-                raise ValueError("Opposite phase powers must not cancel in charge/discharge reports")
+            if not np.allclose(devices["bess_b1_p_charge_kw"], 0.0) or not np.allclose(devices["bess_b1_p_discharge_kw"], 0.0):
+                raise ValueError("Opposite phase powers move through the DC link: the cells see no net power")
             if not np.allclose(devices["bess_b1_a_p_net_kw"], 3.0):
                 raise ValueError("Battery phase histories are missing")
             if summary["voltage_pu"]["minimum_voltage"] != 0.8:
                 raise ValueError("Voltage summary must include every phase")
-            if not math.isclose(summary["energy"]["bess_charge_kwh"], 3.0 * env.dt * env.steps):
-                raise ValueError("Charge energy must account for phase dispatch")
+            if summary["energy"]["bess_charge_kwh"] != 0.0:
+                raise ValueError("Charge energy is the net cell energy")
             if len(pd.read_csv(Path(directory) / "sim_diagnostics_timeseries.csv")) != env.steps:
                 raise ValueError("Report timestamps must cover the whole episode")
 

@@ -125,12 +125,13 @@ class ControllerRewardsTest(unittest.TestCase):
         self.assertAlmostEqual(device.array_total_loss_kwh[-1], 0.275)
         self.assertAlmostEqual(device.array_battery_throughput_kwh[-1], 1.275)
 
-    def test_opposite_phase_powers_do_not_hide_battery_throughput(self):
+    def test_opposite_phase_powers_pay_the_inverter_losses(self):
         reward = Reward(controllers={"b": {"devices": {"bess": ["b1"]}, "weights": {"throughput": 1, "losses": 1}}})
         case = ROOT / "tests/fixtures/three_phase_volt_control/config_per_phase.json"
         env = self.make_env(reward, case)
         env.bess_list[0].eta_charge = 0.9
         env.bess_list[0].eta_discharge = 0.8
+        env.bess_list[0].transfer_loss = 2 * (1 - 0.97)  # power moved between phases goes through the DC link
         _, _, _, _, info = env.step({"bess": {"b1": {"p_net_pu": {"a": 0.01, "b": -0.01, "c": 0.0}}},
                                     "pv": {"pv1": {"generation_pu": 0.0}}})
         terms = reward.get_terms(info["rewards"], "b")
