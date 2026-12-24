@@ -4,6 +4,9 @@ import numpy as np
 import pandas as pd
 
 
+METER_H = 1 / 60  # the pre-action EV reading is a one-minute average: a full car shows only its standby losses
+
+
 @dataclass(frozen=True)
 class EVSessionConfig:
     id: int
@@ -157,7 +160,7 @@ class EVSE:
         command = self.last_command_kw if self.controlled else self.p_max_kw
         if command >= 0.0:
             return 0.0 if session.remaining_kwh <= 0.0 else min(
-                command, self.p_max_kw, session.config.rated_power_kw
+                command, self.p_max_kw, session.config.rated_power_kw, session.remaining_kwh / METER_H
             )
         if not self.v2g or session.soc <= self.soc_min_frac:
             return 0.0
