@@ -252,7 +252,7 @@ def episode_data(data, episode_idx, episode_steps, *, start_step=None):
             if session.departure > episode_start_time and session.arrival < episode_end_time
         ]
         evse = EVSE(EVSEConfig(**values), sessions)
-        evse.initialize(episode_start_time)
+        evse.initialize(episode_start_time, data["dt"])
         evse_list.append(evse)
 
     return {

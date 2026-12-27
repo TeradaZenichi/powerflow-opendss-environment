@@ -164,14 +164,29 @@ class EVSETest(unittest.TestCase):
         )
         start = pd.Timestamp("2026-01-01 00:15:00", tz="UTC")
         immediate = EVSE(EVSEConfig("a", "load", 4.0, "asap"), [session])
-        immediate.initialize(start)
+        immediate.initialize(start, 0.25)
         self.assertTrue(immediate.sessions[0].carry_in)
         self.assertAlmostEqual(immediate.sessions[0].remaining_kwh, 3.0)
         self.assertAlmostEqual(immediate.energy_before_episode_kwh, 1.0)
 
         controlled = EVSE(EVSEConfig("c", "load", 4.0, "controlled"), [session])
         with self.assertRaisesRegex(ValueError, "previous actions"):
-            controlled.initialize(start)
+            controlled.initialize(start, 0.25)
+
+    def test_asap_reset_matches_partial_arrival_and_full_steps(self):
+        start = pd.Timestamp("2026-01-01 00:00", tz="UTC")
+        step = pd.Timedelta(minutes=15)
+        session = EVSessionConfig(1, start + pd.Timedelta(minutes=5), start + 5 * step,
+                                  0.5, 0.6, 10, 1, 1, 4)
+        config = EVSEConfig("a", "load", 4, "asap", standby_loss_kw=0.01, loss_quadratic_kw=0.2)
+        ref, reset = EVSE(config, [session]), EVSE(config, [session])
+        for k in range(3):
+            ref.operate(start + k * step, start + (k + 1) * step)
+        reset.initialize(start + 3 * step, 0.25)
+        self.assertAlmostEqual(reset.energy_before_episode_kwh, ref.delivered_kwh)
+        self.assertAlmostEqual(reset.sessions[0].soc, ref.sessions[0].soc)
+        self.assertAlmostEqual(reset.sessions[0].remaining_kwh, ref.sessions[0].remaining_kwh)
+        self.assertEqual(reset.delivered_kwh, 0)
 
     def test_evse_local_observation_keeps_only_its_local_view(self):
         env, global_observation = self.make_env()

@@ -200,7 +200,7 @@ class EVSE:
             + self.loss_quadratic_kw * loading ** 2
         )
 
-    def initialize(self, timestamp):
+    def initialize(self, timestamp, dt_h):
         session = self.current_session(timestamp)
         if session is None or session.config.arrival >= timestamp:
             return
@@ -210,17 +210,17 @@ class EVSE:
                 "previous actions are unknown"
             )
         power = min(self.p_max_kw, session.config.rated_power_kw)
-        elapsed_h = (timestamp - session.config.arrival).total_seconds() / 3600.0
-        delivered = session.deliver(power * elapsed_h)
-        actual_power = delivered / elapsed_h
-        reactive = self.reactive_injection(actual_power)
-        session.apply_loss(
-            self.conversion_loss(actual_power, reactive) * elapsed_h,
-            self.soc_min_frac,
-        )
+        step = pd.Timedelta(hours=dt_h)
+        elapsed = timestamp - session.config.arrival
+        while elapsed > pd.Timedelta(0):
+            interval = elapsed % step or step
+            hours = interval.total_seconds() / 3600.0
+            actual = session.deliver(power * hours) / hours
+            loss = self.conversion_loss(actual, self.reactive_injection(actual))
+            session.apply_loss(loss * hours, self.soc_min_frac)
+            elapsed -= interval
         session.carry_in = True
-        session.energy_before_episode_kwh = delivered
-        self.energy_before_episode_kwh = delivered
+        session.energy_before_episode_kwh = self.energy_before_episode_kwh = session.delivered_kwh
 
     def operate(self, start, end, command_kw=0.0, q_command_kvar=0.0):
         duration_h = (end - start).total_seconds() / 3600.0
